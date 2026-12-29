@@ -11,6 +11,10 @@ pruebas.Modulo("Inventario", ProbarInventario);
 pruebas.Modulo("Stock y control de inventario", ProbarStockYControl);
 pruebas.Modulo("Integridad y trazabilidad", ProbarIntegridad);
 pruebas.Modulo("Integración funcional", ProbarIntegracion);
+pruebas.Modulo("Almacenes", ProbarAlmacenes);
+pruebas.Modulo("Lotes", ProbarLotes);
+pruebas.Modulo("Inventario de almacenes y lotes", ProbarInventarioAlmacenesYLotes);
+pruebas.Modulo("Integración del bloque 2.2", ProbarIntegracionAlmacenesYLotes);
 return pruebas.Resumir();
 
 static void ProbarEntidadBase(EjecutorPruebas pruebas)
@@ -910,6 +914,529 @@ static void ProbarIntegracion(EjecutorPruebas pruebas)
     });
 }
 
+static void ProbarAlmacenes(EjecutorPruebas pruebas)
+{
+    pruebas.Probar("Construcción de un almacén", "Normaliza los textos y genera una identidad y fecha UTC.", v =>
+    {
+        var inicio = DateTimeOffset.UtcNow;
+        var almacen = new Almacen("  norte  ", " Almacén Norte ", " Pasillo 2 ");
+        v.Igual(("NORTE", "Almacén Norte", "Pasillo 2", true),
+            (almacen.CodigoAlmacen, almacen.Nombre, almacen.Ubicacion, almacen.Activo), "Datos iniciales");
+        v.Igual(false, almacen.Id == Guid.Empty, "ID vacío");
+        v.Registro(almacen.FechaCreacion, inicio, "FechaCreacion");
+        v.Igual<DateTimeOffset?>(null, almacen.FechaModificacion, "FechaModificacion");
+    });
+    pruebas.Probar("Ubicación opcional", "Conserva null cuando la ubicación se omite o se recibe vacía.", v =>
+    {
+        v.Igual<string?>(null, new Almacen("N", "Norte").Ubicacion, "Ubicación omitida");
+        foreach (var (caso, ubicacion) in TextosInvalidos())
+        {
+            v.Igual<string?>(null, new Almacen("N", "Norte", ubicacion).Ubicacion, $"Ubicación {caso}");
+        }
+    });
+    pruebas.Probar("Código y nombre inválidos", "El constructor y la edición rechazan cada argumento sin alterar el almacén.", v =>
+    {
+        var almacen = new Almacen("N", "Norte", "Piso 1");
+        var antes = DatosAlmacen.De(almacen);
+        foreach (var (caso, texto) in TextosInvalidos())
+        {
+            v.Lanza<ArgumentException>(() => new Almacen(texto!, "Norte"), "codigoAlmacen", caso);
+            v.Lanza<ArgumentException>(() => new Almacen("N", texto!), "nombre", caso);
+            v.Lanza<ArgumentException>(() => almacen.EditarInformacion(texto!, "Otro nombre", null), "codigoAlmacen", caso);
+            v.Estado(antes, DatosAlmacen.De(almacen), "Después de rechazar el código");
+            v.Lanza<ArgumentException>(() => almacen.EditarInformacion("OTRO", texto!, null), "nombre", caso);
+            v.Estado(antes, DatosAlmacen.De(almacen), "Después de rechazar el nombre");
+        }
+    });
+    pruebas.Probar("Edición y valores equivalentes", "Una edición efectiva conserva la identidad y una equivalente conserva la auditoría.", v =>
+    {
+        var almacen = new Almacen("N", "Norte", "Piso 1");
+        var inicial = DatosAlmacen.De(almacen);
+        almacen.EditarInformacion(" n ", " Norte ", " Piso 1 ");
+        v.Estado(inicial, DatosAlmacen.De(almacen), "Edición equivalente inicial");
+
+        var inicio = DateTimeOffset.UtcNow;
+        almacen.EditarInformacion(" norte-02 ", " Almacén Norte ", " ");
+        v.Registro(almacen.FechaModificacion, inicio);
+        var editado = inicial with
+        {
+            Codigo = "NORTE-02", Nombre = "Almacén Norte", Ubicacion = null, Modificacion = almacen.FechaModificacion
+        };
+        v.Estado(editado, DatosAlmacen.De(almacen), "Edición efectiva");
+        almacen.EditarInformacion("norte-02", "Almacén Norte ", null);
+        v.Estado(editado, DatosAlmacen.De(almacen), "Edición equivalente");
+    });
+    pruebas.Probar("Baja lógica y reactivación", "Registra los cambios efectivos y conserva identidad, datos y auditoría al repetirlos.", v =>
+    {
+        var almacen = new Almacen("N", "Norte");
+        var inicial = DatosAlmacen.De(almacen);
+        almacen.Activar();
+        v.Estado(inicial, DatosAlmacen.De(almacen), "Activación inicial");
+
+        var inicio = DateTimeOffset.UtcNow;
+        almacen.Desactivar();
+        v.Registro(almacen.FechaModificacion, inicio);
+        var inactivo = inicial with { Activo = false, Modificacion = almacen.FechaModificacion };
+        v.Estado(inactivo, DatosAlmacen.De(almacen), "Baja");
+        almacen.Desactivar();
+        v.Estado(inactivo, DatosAlmacen.De(almacen), "Baja repetida");
+
+        inicio = DateTimeOffset.UtcNow;
+        almacen.Activar();
+        v.Registro(almacen.FechaModificacion, inicio);
+        var activo = inicial with { Modificacion = almacen.FechaModificacion };
+        v.Estado(activo, DatosAlmacen.De(almacen), "Reactivación");
+        almacen.Activar();
+        v.Estado(activo, DatosAlmacen.De(almacen), "Reactivación repetida");
+    });
+}
+
+static void ProbarLotes(EjecutorPruebas pruebas)
+{
+    pruebas.Probar("Construcción con número comercial y caducidad pasada", "Conserva la referencia, las mayúsculas y ceros del número y la fecha recibida.", v =>
+    {
+        var producto = ProductoConControl(requiereCaducidad: true);
+        var caducidad = new DateOnly(2025, 6, 15);
+        var inicio = DateTimeOffset.UtcNow;
+        var lote = new Lote(producto, "  000Ab-1  ", caducidad);
+        v.MismaReferencia(producto, lote.Producto, "Producto");
+        v.Igual(("000Ab-1", (DateOnly?)caducidad, EstadoLote.Disponible), (lote.NumeroLote, lote.FechaCaducidad, lote.Estado), "Datos del lote");
+        v.Igual(false, lote.Id == Guid.Empty, "ID vacío");
+        v.Registro(lote.FechaCreacion, inicio, "FechaCreacion");
+        v.Igual<DateTimeOffset?>(null, lote.FechaModificacion, "FechaModificacion");
+    });
+    pruebas.Probar("Producto y número de lote inválidos", "Rechaza producto nulo, control deshabilitado y números inválidos.", v =>
+    {
+        var producto = ProductoConControl();
+        v.Lanza<ArgumentNullException>(() => new Lote(null!, "AB"), "producto");
+        v.Lanza<ArgumentException>(() => new Lote(NuevoProducto(), "AB"), "producto");
+        foreach (var (caso, numero) in TextosInvalidos())
+        {
+            v.Lanza<ArgumentException>(() => new Lote(producto, numero!), "numeroLote", caso);
+        }
+    });
+    pruebas.Probar("Caducidad obligatoria u opcional", "Solo exige la fecha cuando el producto requiere control de caducidad.", v =>
+    {
+        var conCaducidad = ProductoConControl(requiereCaducidad: true);
+        v.Lanza<ArgumentException>(() => new Lote(conCaducidad, "A"), "fechaCaducidad");
+        var sinCaducidad = ProductoConControl();
+        var loteSinFecha = new Lote(sinCaducidad, "B");
+        v.Igual<DateOnly?>(null, loteSinFecha.FechaCaducidad, "Fecha omitida");
+        var fecha = new DateOnly(2026, 6, 15);
+        v.Igual<DateOnly?>(fecha, new Lote(sinCaducidad, "C", fecha).FechaCaducidad, "Fecha opcional");
+    });
+    pruebas.Probar("Vigencia inclusiva y disponibilidad", "La consulta usa la fecha recibida y deja intactos estado y auditoría.", v =>
+    {
+        var producto = ProductoConControl();
+        var fecha = new DateOnly(2026, 6, 15);
+        var lote = new Lote(producto, "A", fecha);
+        var inicial = DatosLote.De(lote);
+        foreach (var (referencia, caducado) in new[] { (fecha.AddDays(-1), false), (fecha, false), (fecha.AddDays(1), true) })
+        {
+            v.Igual(caducado, lote.EstaCaducado(referencia), $"Caducidad al {referencia:yyyy-MM-dd}");
+            v.Igual(!caducado, lote.EstaDisponible(referencia), $"Disponibilidad al {referencia:yyyy-MM-dd}");
+        }
+
+        v.Estado(inicial, DatosLote.De(lote), "Después de consultar");
+        var sinFecha = new Lote(producto, "B");
+        v.Igual(false, sinFecha.EstaCaducado(DateOnly.MaxValue), "Caducidad sin fecha");
+        v.Igual(true, sinFecha.EstaDisponible(fecha), "Disponible sin fecha");
+        sinFecha.Bloquear();
+        v.Igual(false, sinFecha.EstaDisponible(fecha), "Bloqueado sin fecha");
+        sinFecha.Retirar();
+        v.Igual(false, sinFecha.EstaDisponible(fecha), "Retirado sin fecha");
+    });
+    pruebas.Probar("Actualizar y quitar caducidad", "Registra cambios efectivos, admite null cuando es opcional y vuelve a validar el requisito.", v =>
+    {
+        var producto = ProductoConControl();
+        var lote = new Lote(producto, "A");
+        var inicial = DatosLote.De(lote);
+        lote.ActualizarFechaCaducidad(null);
+        v.Estado(inicial, DatosLote.De(lote), "Fecha equivalente inicial");
+
+        var fecha = new DateOnly(2026, 6, 15);
+        var inicio = DateTimeOffset.UtcNow;
+        lote.ActualizarFechaCaducidad(fecha);
+        v.Registro(lote.FechaModificacion, inicio);
+        var conFecha = inicial with { Caducidad = fecha, Modificacion = lote.FechaModificacion };
+        v.Estado(conFecha, DatosLote.De(lote), "Fecha nueva");
+        lote.ActualizarFechaCaducidad(fecha);
+        v.Estado(conFecha, DatosLote.De(lote), "Fecha nueva repetida");
+
+        producto.ConfigurarControlInventario(true, true);
+        v.Lanza<ArgumentException>(() => lote.ActualizarFechaCaducidad(null), "fechaCaducidad");
+        v.Estado(conFecha, DatosLote.De(lote), "Después del rechazo");
+        producto.ConfigurarControlInventario(true, false);
+        inicio = DateTimeOffset.UtcNow;
+        lote.ActualizarFechaCaducidad(null);
+        v.Registro(lote.FechaModificacion, inicio);
+        v.Estado(inicial with { Modificacion = lote.FechaModificacion }, DatosLote.De(lote), "Fecha retirada");
+    });
+    pruebas.Probar("Bloqueo y desbloqueo", "El estado solo cambia ante una transición efectiva y deja intacta la identidad.", v =>
+    {
+        var lote = new Lote(ProductoConControl(), "AB");
+        var inicial = DatosLote.De(lote);
+        lote.Desbloquear();
+        v.Estado(inicial, DatosLote.De(lote), "Desbloqueo inicial");
+
+        var inicio = DateTimeOffset.UtcNow;
+        lote.Bloquear();
+        v.Registro(lote.FechaModificacion, inicio);
+        var bloqueado = inicial with { Estado = EstadoLote.Bloqueado, Modificacion = lote.FechaModificacion };
+        v.Estado(bloqueado, DatosLote.De(lote), "Bloqueo");
+        lote.Bloquear();
+        v.Estado(bloqueado, DatosLote.De(lote), "Bloqueo repetido");
+
+        inicio = DateTimeOffset.UtcNow;
+        lote.Desbloquear();
+        v.Registro(lote.FechaModificacion, inicio);
+        var disponible = inicial with { Modificacion = lote.FechaModificacion };
+        v.Estado(disponible, DatosLote.De(lote), "Desbloqueo");
+        lote.Desbloquear();
+        v.Estado(disponible, DatosLote.De(lote), "Desbloqueo repetido");
+    });
+    pruebas.Probar("Retiro terminal", "Permite retirar desde Disponible o Bloqueado y protege el lote y su auditoría después.", v =>
+    {
+        var producto = ProductoConControl();
+        foreach (bool bloquearPrimero in new[] { false, true })
+        {
+            var lote = new Lote(producto, "AB");
+            if (bloquearPrimero)
+            {
+                lote.Bloquear();
+            }
+
+            var antes = DatosLote.De(lote);
+            var inicio = DateTimeOffset.UtcNow;
+            lote.Retirar();
+            v.Registro(lote.FechaModificacion, inicio);
+            var retirado = antes with { Estado = EstadoLote.Retirado, Modificacion = lote.FechaModificacion };
+            v.Estado(retirado, DatosLote.De(lote), "Retiro");
+            lote.Retirar();
+            v.Estado(retirado, DatosLote.De(lote), "Retiro repetido");
+            v.Lanza<InvalidOperationException>(lote.Bloquear);
+            v.Estado(retirado, DatosLote.De(lote), "Bloqueo rechazado");
+            v.Lanza<InvalidOperationException>(lote.Desbloquear);
+            v.Estado(retirado, DatosLote.De(lote), "Desbloqueo rechazado");
+            v.Lanza<InvalidOperationException>(() => lote.ActualizarFechaCaducidad(new DateOnly(2026, 6, 15)));
+            v.Estado(retirado, DatosLote.De(lote), "Edición rechazada");
+        }
+    });
+}
+
+static void ProbarInventarioAlmacenesYLotes(EjecutorPruebas pruebas)
+{
+    pruebas.Probar("Registrar almacenes con códigos únicos", "Rechaza referencias nulas y duplicados de ID o código en cualquier estado.", v =>
+    {
+        var inventario = new Inventario();
+        var norte = new Almacen("NORTE", "Almacén Norte");
+        var sur = new Almacen("SUR", "Almacén Sur");
+        v.Lanza<ArgumentNullException>(() => inventario.AgregarAlmacen(null!), "almacen");
+        v.Igual(true, inventario.AgregarAlmacen(norte), "Registro Norte");
+        v.Igual(true, inventario.AgregarAlmacen(sur), "Registro Sur");
+        v.Igual(false, inventario.AgregarAlmacen(norte), "Mismo ID");
+        v.Igual(false, inventario.AgregarAlmacen(new Almacen(" norte ", "Duplicado")), "Código de almacén activo");
+        v.Igual(true, inventario.DesactivarAlmacen(norte.Id), "Baja Norte");
+        var antes = DatosAlmacen.De(norte);
+        v.Igual(false, inventario.AgregarAlmacen(new Almacen(" norte ", "Duplicado")), "Código de almacén inactivo");
+        v.Igual(2, inventario.ObtenerAlmacenes(incluirInactivos: true).Count, "Almacenes registrados");
+        v.Estado(antes, DatosAlmacen.De(norte), "Almacén que reserva el código");
+    });
+    pruebas.Probar("Consultas y activación de almacenes", "Localiza inactivos, filtra por defecto y conserva las listas ya devueltas.", v =>
+    {
+        var inventario = new Inventario();
+        var almacen = new Almacen("N", "Norte");
+        v.Igual(true, inventario.AgregarAlmacen(almacen), "Registro");
+        var activos = inventario.ObtenerAlmacenes();
+        v.Igual(false, inventario.ActivarAlmacen(almacen.Id), "Activación repetida");
+        v.Igual(true, inventario.DesactivarAlmacen(almacen.Id), "Baja");
+        var inactivo = DatosAlmacen.De(almacen);
+        v.Igual(false, inventario.DesactivarAlmacen(almacen.Id), "Baja repetida");
+        v.Estado(inactivo, DatosAlmacen.De(almacen), "Después de la baja repetida");
+        v.MismaReferencia(almacen, inventario.BuscarAlmacen(almacen.Id), "Búsqueda por ID");
+        v.MismaReferencia(almacen, inventario.BuscarAlmacenPorCodigo(" n "), "Búsqueda por código");
+        v.Igual<Almacen?>(null, inventario.BuscarAlmacen(Guid.Empty), "ID ausente");
+        v.Igual<Almacen?>(null, inventario.BuscarAlmacenPorCodigo("AUSENTE"), "Código ausente");
+        v.Igual(0, inventario.ObtenerAlmacenes().Count, "Activos");
+        v.MismaReferencia(almacen, inventario.ObtenerAlmacenes(incluirInactivos: true).Single(), "Inactivos incluidos");
+        v.MismaReferencia(almacen, activos.Single(), "Lista anterior");
+        v.Igual(true, inventario.ActivarAlmacen(almacen.Id), "Reactivación");
+        v.MismaReferencia(almacen, inventario.ObtenerAlmacenes().Single(), "Almacén reactivado");
+    });
+    pruebas.Probar("Editar almacenes y proteger códigos", "Admite el código propio y rechaza duplicados, argumentos inválidos e IDs ausentes.", v =>
+    {
+        var inventario = new Inventario();
+        var norte = new Almacen("NORTE", "Almacén Norte");
+        var sur = new Almacen("SUR", "Almacén Sur");
+        v.Igual(true, inventario.AgregarAlmacen(norte), "Registro Norte");
+        v.Igual(true, inventario.AgregarAlmacen(sur), "Registro Sur");
+        v.Igual(true, inventario.DesactivarAlmacen(sur.Id), "Baja Sur");
+        var antes = DatosAlmacen.De(norte);
+        var antesSur = DatosAlmacen.De(sur);
+        v.Igual(true, inventario.EditarAlmacen(norte.Id, " norte ", " Almacén Norte ", " "), "Edición equivalente");
+        v.Igual(false, inventario.EditarAlmacen(norte.Id, " sur ", "Otro nombre", "Otra ubicación"), "Código ocupado");
+        v.Lanza<ArgumentException>(() => inventario.EditarAlmacen(norte.Id, "N", " ", null), "nombre");
+        foreach (var (caso, codigo) in TextosInvalidos())
+        {
+            v.Lanza<ArgumentException>(() => inventario.EditarAlmacen(norte.Id, codigo!, "Norte", null), "codigoAlmacen", caso);
+            v.Lanza<ArgumentException>(() => inventario.BuscarAlmacenPorCodigo(codigo!), "codigoAlmacen", caso);
+        }
+
+        v.Estado(antes, DatosAlmacen.De(norte), "Almacén original");
+        v.Estado(antesSur, DatosAlmacen.De(sur), "Almacén inactivo");
+        v.Igual(false, inventario.EditarAlmacen(Guid.Empty, "A", "Ausente", null), "Edición ausente");
+        v.Igual(false, inventario.ActivarAlmacen(Guid.Empty), "Activación ausente");
+        v.Igual(false, inventario.DesactivarAlmacen(Guid.Empty), "Desactivación ausente");
+        v.Igual(true, inventario.EditarAlmacen(norte.Id, " n-02 ", " Almacén Norte 2 ", " Pasillo A "), "Cambio de código");
+        v.Estado(antes with { Codigo = "N-02", Nombre = "Almacén Norte 2", Ubicacion = "Pasillo A", Modificacion = norte.FechaModificacion },
+            DatosAlmacen.De(norte), "Edición aceptada");
+        v.Igual<Almacen?>(null, inventario.BuscarAlmacenPorCodigo("NORTE"), "Código anterior");
+        v.MismaReferencia(norte, inventario.BuscarAlmacenPorCodigo("n-02"), "Código nuevo");
+    });
+    pruebas.Probar("Alta de lotes según el producto vigente", "Exige la instancia registrada, activa y con la configuración de control vigente.", v =>
+    {
+        var inventario = new Inventario();
+        var producto = ProductoConControl();
+        var lote = new Lote(producto, "PENDIENTE");
+        var antes = DatosLote.De(lote);
+        v.Lanza<ArgumentNullException>(() => inventario.AgregarLote(null!), "lote");
+        v.Igual(false, inventario.AgregarLote(lote), "Producto sin registrar");
+        v.Igual(true, inventario.AgregarProducto(producto), "Registro del producto");
+
+        v.Igual(true, inventario.DesactivarProducto(producto.Id), "Baja del producto");
+        v.Igual(false, inventario.AgregarLote(lote), "Producto inactivo");
+        v.Igual(true, inventario.ActivarProducto(producto.Id), "Reactivación");
+        v.Igual(true, inventario.ConfigurarControlInventario(producto.Id, false, false), "Deshabilitar controles");
+        v.Igual(false, inventario.AgregarLote(lote), "Producto sin control de lote");
+        v.Igual(true, inventario.ConfigurarControlInventario(producto.Id, true, true), "Habilitar caducidad");
+        v.Igual(false, inventario.AgregarLote(lote), "Fecha antes opcional que ahora es obligatoria");
+        v.Igual(0, inventario.ObtenerLotesPorProducto(producto.Id).Count, "Lotes después de los rechazos");
+        v.Estado(antes, DatosLote.De(lote), "Lote rechazado");
+
+        var caducado = new Lote(producto, "VENCIDO", new DateOnly(2025, 6, 15));
+        v.Igual(true, inventario.AgregarLote(caducado), "Alta con caducidad pasada");
+        v.Igual(true, caducado.EstaCaducado(new DateOnly(2026, 6, 15)), "Caducado en la fecha de referencia");
+    });
+    pruebas.Probar("Unicidad del lote por producto", "Reserva números de lotes disponibles, bloqueados o retirados y permite repetirlos en otro producto.", v =>
+    {
+        var inventario = new Inventario();
+        var producto = ProductoConControl();
+        var otro = ProductoConControl("IBU-001");
+        v.Igual(true, inventario.AgregarProducto(producto), "Primer producto");
+        v.Igual(true, inventario.AgregarProducto(otro), "Segundo producto");
+        var lote = new Lote(producto, "  000Ab  ");
+        var duplicado = new Lote(producto, "000aB");
+        v.Igual(true, inventario.AgregarLote(lote), "Registro");
+        v.Igual(false, inventario.AgregarLote(lote), "Registro del mismo ID");
+        v.Igual(false, inventario.AgregarLote(duplicado), "Número disponible ocupado");
+        v.Igual(true, inventario.BloquearLote(lote.Id), "Bloqueo");
+        v.Igual(false, inventario.AgregarLote(duplicado), "Número bloqueado ocupado");
+        v.Igual(true, inventario.RetirarLote(lote.Id), "Retiro");
+        v.Igual(false, inventario.AgregarLote(duplicado), "Número retirado ocupado");
+
+        var homonimo = new Lote(otro, "000AB");
+        v.Igual(true, inventario.AgregarLote(homonimo), "Mismo número en otro producto");
+        v.Igual("000Ab", lote.NumeroLote, "Número original");
+        v.MismaReferencia(lote, inventario.BuscarLote(lote.Id), "Lote retirado por ID");
+        v.MismaReferencia(lote, inventario.BuscarLotePorNumero(producto.Id, "  000ab "), "Lote retirado por número");
+        v.MismaReferencia(homonimo, inventario.BuscarLotePorNumero(otro.Id, "000ab"), "Número del segundo producto");
+        v.Igual<Lote?>(null, inventario.BuscarLote(duplicado.Id), "Lote duplicado ausente");
+        v.MismaReferencia(lote, inventario.ObtenerLotesPorProducto(producto.Id).Single(), "Lotes del primer producto");
+    });
+    pruebas.Probar("Consultas de lotes por producto", "Valida el número, devuelve resultados independientes y conserva las referencias.", v =>
+    {
+        var inventario = new Inventario();
+        var producto = ProductoConControl();
+        v.Igual(true, inventario.AgregarProducto(producto), "Producto");
+        var primero = new Lote(producto, "A");
+        var segundo = new Lote(producto, "B");
+        v.Igual(true, inventario.AgregarLote(primero), "Primer lote");
+        var copia = inventario.ObtenerLotesPorProducto(producto.Id);
+        v.Igual(true, inventario.AgregarLote(segundo), "Segundo lote");
+        v.MismaReferencia(primero, copia.Single(), "Consulta anterior");
+        v.Igual(2, inventario.ObtenerLotesPorProducto(producto.Id).Count, "Consulta actual");
+        v.Igual(0, inventario.ObtenerLotesPorProducto(Guid.Empty).Count, "Consulta sin producto");
+        v.Igual<Lote?>(null, inventario.BuscarLote(Guid.Empty), "ID inexistente");
+        v.Igual<Lote?>(null, inventario.BuscarLotePorNumero(producto.Id, "AUSENTE"), "Número inexistente");
+        v.Igual<Lote?>(null, inventario.BuscarLotePorNumero(Guid.Empty, "A"), "Número de otro producto");
+        foreach (var (caso, numero) in TextosInvalidos())
+        {
+            v.Lanza<ArgumentException>(() => inventario.BuscarLotePorNumero(producto.Id, numero!), "numeroLote", caso);
+        }
+    });
+    pruebas.Probar("Modificar lotes mediante Inventario", "Delega cambios y excepciones y devuelve false cuando el lote está ausente.", v =>
+    {
+        var inventario = new Inventario();
+        var producto = ProductoConControl(requiereCaducidad: true);
+        var fecha = new DateOnly(2026, 6, 15);
+        var lote = new Lote(producto, "A", fecha);
+        v.Igual(true, inventario.AgregarProducto(producto), "Producto registrado");
+        v.Igual(true, inventario.AgregarLote(lote), "Lote registrado");
+        v.Igual(false, inventario.BloquearLote(Guid.Empty), "Bloqueo ausente");
+        v.Igual(false, inventario.DesbloquearLote(Guid.Empty), "Desbloqueo ausente");
+        v.Igual(false, inventario.RetirarLote(Guid.Empty), "Retiro ausente");
+        v.Igual(false, inventario.ActualizarFechaCaducidadLote(Guid.Empty, fecha), "Edición ausente");
+        var antes = DatosLote.De(lote);
+        v.Lanza<ArgumentException>(() => inventario.ActualizarFechaCaducidadLote(lote.Id, null), "fechaCaducidad");
+        v.Estado(antes, DatosLote.De(lote), "Después de rechazar fecha nula");
+        v.Igual(true, inventario.BloquearLote(lote.Id), "Bloqueo delegado");
+        v.Igual(EstadoLote.Bloqueado, lote.Estado, "Estado");
+        v.Igual(true, inventario.ActualizarFechaCaducidadLote(lote.Id, fecha.AddDays(1)), "Edición de lote bloqueado");
+        v.Igual<DateOnly?>(fecha.AddDays(1), lote.FechaCaducidad, "Fecha actualizada");
+        v.Igual(true, inventario.DesbloquearLote(lote.Id), "Desbloqueo delegado");
+        v.Igual(EstadoLote.Disponible, lote.Estado, "Estado");
+        v.Igual(true, inventario.RetirarLote(lote.Id), "Retiro delegado");
+        v.Igual(EstadoLote.Retirado, lote.Estado, "Estado");
+        var retirado = DatosLote.De(lote);
+        v.Igual(true, inventario.RetirarLote(lote.Id), "Retiro equivalente");
+        v.Lanza<InvalidOperationException>(() => inventario.BloquearLote(lote.Id));
+        v.Lanza<InvalidOperationException>(() => inventario.DesbloquearLote(lote.Id));
+        v.Lanza<InvalidOperationException>(() => inventario.ActualizarFechaCaducidadLote(lote.Id, null));
+        v.Estado(retirado, DatosLote.De(lote), "Lote retirado");
+    });
+    pruebas.Probar("Configurar controles con lotes registrados", "Conserva el estado ante rechazos y admite el control de caducidad cuando los lotes no retirados tienen fecha.", v =>
+    {
+        var inventario = new Inventario();
+        var producto = ProductoConControl();
+        var otro = NuevoProducto(sku: "IBU-001");
+        var pendiente = new Lote(producto, "A");
+        var fecha = new DateOnly(2026, 6, 15);
+        var conFecha = new Lote(producto, "B", fecha);
+        v.Igual(true, inventario.AgregarProducto(producto), "Producto con lotes");
+        v.Igual(true, inventario.AgregarProducto(otro), "Producto sin lotes");
+        v.Igual(true, inventario.AgregarLote(pendiente), "Lote sin fecha");
+        v.Igual(true, inventario.AgregarLote(conFecha), "Lote con fecha");
+        v.Igual(true, inventario.RetirarLote(conFecha.Id), "Retirar lote con fecha");
+        var antes = DatosProducto.De(producto);
+        var antesPendiente = DatosLote.De(pendiente);
+        var antesRetirado = DatosLote.De(conFecha);
+
+        v.Lanza<InvalidOperationException>(() => inventario.ConfigurarControlInventario(producto.Id, false, false));
+        v.Estado(antes, DatosProducto.De(producto), "Después de rechazar deshabilitar lotes");
+        v.Lanza<ArgumentException>(() => inventario.ConfigurarControlInventario(producto.Id, false, true), "requiereControlLote");
+        v.Estado(antes, DatosProducto.De(producto), "Después de rechazar una combinación inválida");
+        v.Lanza<InvalidOperationException>(() => inventario.ConfigurarControlInventario(producto.Id, true, true));
+        v.Estado(antes, DatosProducto.De(producto), "Después de rechazar habilitar caducidad");
+        v.Estado(antesPendiente, DatosLote.De(pendiente), "Lote pendiente");
+        v.Estado(antesRetirado, DatosLote.De(conFecha), "Lote retirado");
+
+        v.Igual(true, inventario.ActualizarFechaCaducidadLote(pendiente.Id, fecha), "Completar fecha");
+        var inicio = DateTimeOffset.UtcNow;
+        v.Igual(true, inventario.ConfigurarControlInventario(producto.Id, true, true), "Habilitar caducidad con fechas completas");
+        v.Cambio(producto, antes with { RequiereControlCaducidad = true }, inicio);
+        v.Igual(true, inventario.ConfigurarControlInventario(otro.Id, true, true), "Configurar producto independiente");
+        v.Igual(true, inventario.ConfigurarControlInventario(otro.Id, false, false), "Deshabilitar controles sin lotes");
+    });
+    pruebas.Probar("Control de caducidad con un lote retirado sin fecha", "El retiro mantiene el registro histórico y permite habilitar el control de caducidad.", v =>
+    {
+        var inventario = new Inventario();
+        var producto = ProductoConControl();
+        var lote = new Lote(producto, "RETIRADO");
+        v.Igual(true, inventario.AgregarProducto(producto), "Producto");
+        v.Igual(true, inventario.AgregarLote(lote), "Lote");
+        v.Igual(true, inventario.RetirarLote(lote.Id), "Retiro");
+        var antes = DatosProducto.De(producto);
+        var antesLote = DatosLote.De(lote);
+        v.Lanza<InvalidOperationException>(() => inventario.ConfigurarControlInventario(producto.Id, false, false));
+        v.Estado(antes, DatosProducto.De(producto), "Producto después del rechazo");
+
+        var inicio = DateTimeOffset.UtcNow;
+        v.Igual(true, inventario.ConfigurarControlInventario(producto.Id, true, true), "Habilitar control de caducidad");
+        v.Cambio(producto, antes with { RequiereControlCaducidad = true }, inicio);
+        v.Estado(antesLote, DatosLote.De(lote), "Lote retirado sin fecha");
+    });
+    foreach (var estado in new[] { EstadoLote.Disponible, EstadoLote.Bloqueado })
+    {
+        pruebas.Probar($"Control de caducidad con un lote {estado} sin fecha",
+            "El lote impide habilitar caducidad hasta completar su fecha, aunque haya un lote retirado sin fecha.", v =>
+        {
+            var inventario = new Inventario();
+            var producto = ProductoConControl();
+            var retirado = new Lote(producto, "RETIRADO");
+            var pendiente = new Lote(producto, "PENDIENTE");
+            v.Igual(true, inventario.AgregarProducto(producto), "Producto");
+            v.Igual(true, inventario.AgregarLote(retirado), "Registro del lote histórico");
+            v.Igual(true, inventario.RetirarLote(retirado.Id), "Retiro");
+            v.Igual(true, inventario.AgregarLote(pendiente), "Registro del lote pendiente");
+            if (estado == EstadoLote.Bloqueado)
+            {
+                v.Igual(true, inventario.BloquearLote(pendiente.Id), "Bloqueo");
+            }
+
+            v.Igual(estado, pendiente.Estado, "Estado del lote pendiente");
+            var antes = DatosProducto.De(producto);
+            var antesPendiente = DatosLote.De(pendiente);
+            var antesRetirado = DatosLote.De(retirado);
+            v.Lanza<InvalidOperationException>(() => inventario.ConfigurarControlInventario(producto.Id, true, true));
+            v.Estado(antes, DatosProducto.De(producto), "Producto después del rechazo");
+            v.Estado(antesPendiente, DatosLote.De(pendiente), "Lote pendiente después del rechazo");
+            v.Estado(antesRetirado, DatosLote.De(retirado), "Lote retirado después del rechazo");
+
+            var fecha = new DateOnly(2026, 6, 15);
+            v.Igual(true, inventario.ActualizarFechaCaducidadLote(pendiente.Id, fecha), "Completar fecha requerida");
+            var pendienteConFecha = DatosLote.De(pendiente);
+            var inicio = DateTimeOffset.UtcNow;
+            v.Igual(true, inventario.ConfigurarControlInventario(producto.Id, true, true), "Habilitar control de caducidad");
+            v.Cambio(producto, antes with { RequiereControlCaducidad = true }, inicio);
+            v.Estado(pendienteConFecha, DatosLote.De(pendiente), "Lote con fecha");
+            v.Estado(antesRetirado, DatosLote.De(retirado), "Lote retirado sin fecha");
+        });
+    }
+}
+
+static void ProbarIntegracionAlmacenesYLotes(EjecutorPruebas pruebas)
+{
+    pruebas.Probar("Farmacia con tres almacenes, dos productos y tres lotes", "Coordina altas, consultas, vigencia, bloqueo y baja lógica.", v =>
+    {
+        var inventario = new Inventario();
+        var norte = new Almacen("N", "Almacén Norte");
+        var sur = new Almacen("S", "Almacén Sur");
+        var oeste = new Almacen("O", "Almacén Oeste");
+        foreach (var almacen in new[] { norte, sur, oeste })
+        {
+            v.Igual(true, inventario.AgregarAlmacen(almacen), $"Registro {almacen.Nombre}");
+        }
+
+        var primero = ProductoConControl(requiereCaducidad: true);
+        var segundo = new Producto("Ibuprofeno", "IBU-001", 50m, 30m, primero.Categoria);
+        v.Igual(true, inventario.AgregarProducto(primero), "Primer producto");
+        v.Igual(true, inventario.AgregarProducto(segundo), "Segundo producto");
+        v.Igual(true, inventario.ConfigurarControlInventario(segundo.Id, true, false), "Control de lote del segundo producto");
+        var referencia = new DateOnly(2026, 6, 15);
+        var vigente = new Lote(primero, "A-01", referencia.AddDays(1));
+        var caducado = new Lote(primero, "A-02", referencia.AddDays(-1));
+        var bloqueado = new Lote(segundo, "A-01");
+        foreach (var lote in new[] { vigente, caducado, bloqueado })
+        {
+            v.Igual(true, inventario.AgregarLote(lote), $"Registro {lote.Producto.SKU}/{lote.NumeroLote}");
+        }
+
+        v.Igual(true, inventario.BloquearLote(bloqueado.Id), "Bloquear");
+        v.Igual(true, vigente.EstaDisponible(referencia), "Lote vigente");
+        v.Igual(true, caducado.EstaCaducado(referencia), "Lote caducado");
+        v.Igual(false, caducado.EstaDisponible(referencia), "Disponibilidad del lote caducado");
+        v.Igual(EstadoLote.Disponible, caducado.Estado, "Estado administrativo del lote caducado");
+        v.Igual(EstadoLote.Bloqueado, bloqueado.Estado, "Estado administrativo del lote bloqueado");
+        v.Igual(false, bloqueado.EstaDisponible(referencia), "Disponibilidad del lote bloqueado");
+        v.MismaReferencia(vigente, inventario.BuscarLotePorNumero(primero.Id, " a-01 "), "Número del primer producto");
+        v.MismaReferencia(bloqueado, inventario.BuscarLotePorNumero(segundo.Id, "a-01"), "Número del segundo producto");
+        v.Igual(2, inventario.ObtenerLotesPorProducto(primero.Id).Count, "Lotes del primer producto");
+        v.Igual(1, inventario.ObtenerLotesPorProducto(segundo.Id).Count, "Lotes del segundo producto");
+        v.Igual((0, 0), (primero.Cantidad, segundo.Cantidad), "Stock de ambos productos");
+        v.Igual(true, inventario.DesactivarAlmacen(oeste.Id), "Baja del Oeste");
+        v.Igual(2, inventario.ObtenerAlmacenes().Count, "Almacenes activos");
+        v.Igual(3, inventario.ObtenerAlmacenes(incluirInactivos: true).Count, "Almacenes registrados");
+        v.MismaReferencia(oeste, inventario.BuscarAlmacenPorCodigo(" o "), "Almacén Oeste inactivo");
+    });
+}
+
+static Producto ProductoConControl(string sku = "PAR-001", bool requiereCaducidad = false)
+{
+    var producto = NuevoProducto(sku: sku);
+    producto.ConfigurarControlInventario(true, requiereCaducidad);
+    return producto;
+}
+
 static Producto NuevoProducto(int cantidad = 0, decimal precio = 35m, decimal costo = 20m, string sku = "PAR-001")
 {
     return new Producto("Paracetamol", sku, precio, costo, new Categoria("Analgésicos"), new Laboratorio("Bayer"), cantidad);
@@ -1149,6 +1676,26 @@ sealed record DatosLaboratorio(Guid Id, DateTimeOffset FechaCreacion, DateTimeOf
     {
         return new DatosLaboratorio(laboratorio.Id, laboratorio.FechaCreacion, laboratorio.FechaModificacion,
             laboratorio.Nombre, laboratorio.Activo);
+    }
+}
+
+sealed record DatosAlmacen(Guid Id, DateTimeOffset Creacion, DateTimeOffset? Modificacion,
+    string Codigo, string Nombre, string? Ubicacion, bool Activo)
+{
+    public static DatosAlmacen De(Almacen almacen)
+    {
+        return new DatosAlmacen(almacen.Id, almacen.FechaCreacion, almacen.FechaModificacion,
+            almacen.CodigoAlmacen, almacen.Nombre, almacen.Ubicacion, almacen.Activo);
+    }
+}
+
+sealed record DatosLote(Guid Id, DateTimeOffset Creacion, DateTimeOffset? Modificacion,
+    Guid IdProducto, string Numero, DateOnly? Caducidad, EstadoLote Estado)
+{
+    public static DatosLote De(Lote lote)
+    {
+        return new DatosLote(lote.Id, lote.FechaCreacion, lote.FechaModificacion,
+            lote.Producto.Id, lote.NumeroLote, lote.FechaCaducidad, lote.Estado);
     }
 }
 

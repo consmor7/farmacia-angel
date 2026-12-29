@@ -1,6 +1,8 @@
 public class Inventario
 {
     private readonly List<Producto> productos = new();
+    private readonly List<Almacen> almacenes = new();
+    private readonly List<Lote> lotes = new();
 
     public bool AgregarProducto(Producto producto)
     {
@@ -130,6 +132,18 @@ public class Inventario
             return false;
         }
 
+        if (!requiereControlLote && !requiereControlCaducidad && lotes.Any(lote => lote.Producto.Id == idProducto))
+        {
+            throw new InvalidOperationException("No se puede deshabilitar el control de lotes de un producto con lotes registrados.");
+        }
+
+        if (requiereControlLote && requiereControlCaducidad &&
+            lotes.Any(lote => lote.Producto.Id == idProducto &&
+                lote.Estado != EstadoLote.Retirado && lote.FechaCaducidad is null))
+        {
+            throw new InvalidOperationException("Los lotes disponibles y bloqueados deben tener fecha de caducidad para habilitar este control.");
+        }
+
         producto.ConfigurarControlInventario(requiereControlLote, requiereControlCaducidad);
         return true;
     }
@@ -202,6 +216,179 @@ public class Inventario
             Console.WriteLine($"Estado: {(producto.Activo ? "Activo" : "Inactivo")}");
             Console.WriteLine("-----------------------------");
         }
+    }
+
+    public bool AgregarAlmacen(Almacen almacen)
+    {
+        ArgumentNullException.ThrowIfNull(almacen);
+
+        if (almacenes.Any(registrado => registrado.Id == almacen.Id || registrado.CodigoAlmacen == almacen.CodigoAlmacen))
+        {
+            return false;
+        }
+
+        almacenes.Add(almacen);
+        return true;
+    }
+
+    public Almacen? BuscarAlmacen(Guid idAlmacen)
+    {
+        return almacenes.FirstOrDefault(almacen => almacen.Id == idAlmacen);
+    }
+
+    public Almacen? BuscarAlmacenPorCodigo(string codigoAlmacen)
+    {
+        var codigoNormalizado = NormalizarCodigoAlmacen(codigoAlmacen);
+        return almacenes.FirstOrDefault(almacen => almacen.CodigoAlmacen == codigoNormalizado);
+    }
+
+    public IReadOnlyList<Almacen> ObtenerAlmacenes(bool incluirInactivos = false)
+    {
+        return almacenes.Where(almacen => incluirInactivos || almacen.Activo).ToArray();
+    }
+
+    public bool EditarAlmacen(Guid idAlmacen, string codigoAlmacen, string nombre, string? ubicacion)
+    {
+        var almacen = BuscarAlmacen(idAlmacen);
+        if (almacen is null)
+        {
+            return false;
+        }
+
+        var codigoNormalizado = NormalizarCodigoAlmacen(codigoAlmacen);
+        if (almacenes.Any(registrado => registrado.Id != idAlmacen && registrado.CodigoAlmacen == codigoNormalizado))
+        {
+            return false;
+        }
+
+        almacen.EditarInformacion(codigoNormalizado, nombre, ubicacion);
+        return true;
+    }
+
+    public bool ActivarAlmacen(Guid idAlmacen)
+    {
+        var almacen = BuscarAlmacen(idAlmacen);
+        if (almacen is null || almacen.Activo)
+        {
+            return false;
+        }
+
+        almacen.Activar();
+        return true;
+    }
+
+    public bool DesactivarAlmacen(Guid idAlmacen)
+    {
+        var almacen = BuscarAlmacen(idAlmacen);
+        if (almacen is null || !almacen.Activo)
+        {
+            return false;
+        }
+
+        almacen.Desactivar();
+        return true;
+    }
+
+    public bool AgregarLote(Lote lote)
+    {
+        ArgumentNullException.ThrowIfNull(lote);
+
+        var producto = BuscarProducto(lote.Producto.Id);
+        if (producto is null || !ReferenceEquals(producto, lote.Producto) ||
+            !producto.Activo || !producto.RequiereControlLote ||
+            (producto.RequiereControlCaducidad && lote.FechaCaducidad is null))
+        {
+            return false;
+        }
+
+        if (lotes.Any(registrado => registrado.Id == lote.Id) ||
+            BuscarLotePorNumero(producto.Id, lote.NumeroLote) is not null)
+        {
+            return false;
+        }
+
+        lotes.Add(lote);
+        return true;
+    }
+
+    public Lote? BuscarLote(Guid idLote)
+    {
+        return lotes.FirstOrDefault(lote => lote.Id == idLote);
+    }
+
+    public Lote? BuscarLotePorNumero(Guid idProducto, string numeroLote)
+    {
+        if (string.IsNullOrWhiteSpace(numeroLote))
+        {
+            throw new ArgumentException("El número de lote es obligatorio.", nameof(numeroLote));
+        }
+
+        var numeroNormalizado = numeroLote.Trim();
+        return lotes.FirstOrDefault(lote => lote.Producto.Id == idProducto &&
+            string.Equals(lote.NumeroLote, numeroNormalizado, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public IReadOnlyList<Lote> ObtenerLotesPorProducto(Guid idProducto)
+    {
+        return lotes.Where(lote => lote.Producto.Id == idProducto).ToArray();
+    }
+
+    public bool ActualizarFechaCaducidadLote(Guid idLote, DateOnly? fechaCaducidad)
+    {
+        var lote = BuscarLote(idLote);
+        if (lote is null)
+        {
+            return false;
+        }
+
+        lote.ActualizarFechaCaducidad(fechaCaducidad);
+        return true;
+    }
+
+    public bool BloquearLote(Guid idLote)
+    {
+        var lote = BuscarLote(idLote);
+        if (lote is null)
+        {
+            return false;
+        }
+
+        lote.Bloquear();
+        return true;
+    }
+
+    public bool DesbloquearLote(Guid idLote)
+    {
+        var lote = BuscarLote(idLote);
+        if (lote is null)
+        {
+            return false;
+        }
+
+        lote.Desbloquear();
+        return true;
+    }
+
+    public bool RetirarLote(Guid idLote)
+    {
+        var lote = BuscarLote(idLote);
+        if (lote is null)
+        {
+            return false;
+        }
+
+        lote.Retirar();
+        return true;
+    }
+
+    private static string NormalizarCodigoAlmacen(string codigoAlmacen)
+    {
+        if (string.IsNullOrWhiteSpace(codigoAlmacen))
+        {
+            throw new ArgumentException("El código del almacén es obligatorio.", nameof(codigoAlmacen));
+        }
+
+        return codigoAlmacen.Trim().ToUpperInvariant();
     }
 
     private static string NormalizarSKU(string sku)
